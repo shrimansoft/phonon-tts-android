@@ -136,7 +136,7 @@ jobs:
           ALIGNED_APK="$SIGN_DIR/aligned.apk"
           INSTALLABLE_APK="$OUT_DIR/Phonon-TTS-Community-v1.1.0-installable.apk"
 
-          "$BUILD_TOOLS/zipalign" -p -f -P 16 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+          "$BUILD_TOOLS/zipalign" -f -P 16 4 "$UNSIGNED_APK" "$ALIGNED_APK"
           "$BUILD_TOOLS/apksigner" sign \
             --ks "$KEYSTORE" \
             --ks-key-alias "$SIGN_ALIAS" \
