@@ -15,14 +15,14 @@ permissions:
 
 jobs:
   build-native-apk:
-    name: Build libptts_ffi.so & Verified Unsigned APK
+    name: Build libptts_ffi.so & Installable APK
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
@@ -38,7 +38,7 @@ jobs:
           echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
 
       - name: Cache Cargo dependencies and cargo-ndk
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             ~/.cargo/bin/cargo-ndk
@@ -78,7 +78,7 @@ jobs:
           cargo test -p ptts --features hf
 
       - name: Cache Gradle dependencies
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             ~/.gradle/caches
@@ -94,70 +94,132 @@ jobs:
           ARTIFACT_DIR="$RUNNER_TEMP/unsigned-artifacts" \
             sh android/tts-engine/package-preview.sh
 
-      - name: Build separate installable debug test APK (with libptts_ffi.so)
+      - name: Sign installable release APK (v1+v2+v3, 16 KiB aligned, includes libptts_ffi.so)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          mkdir -p "$RUNNER_TEMP/phonon-scratch" "$RUNNER_TEMP/debug-artifacts"
-          TMPDIR="$RUNNER_TEMP/phonon-scratch" \
-            ./android/tts-engine/gradlew -p android/tts-engine assembleDebug --console=plain
-          cp android/tts-engine/build/outputs/apk/debug/phonon-tts-engine-debug.apk \
-            "$RUNNER_TEMP/debug-artifacts/Phonon-TTS-Community-v1.1.0-debug-with-native.apk"
+          set -euo pipefail
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/36.0.0"
+          SIGN_DIR="$RUNNER_TEMP/signing"
+          OUT_DIR="$RUNNER_TEMP/installable-artifacts"
+          mkdir -p "$SIGN_DIR" "$OUT_DIR"
+          trap 'rm -rf "$SIGN_DIR"' EXIT
+
+          KEYSTORE="$SIGN_DIR/release.keystore"
+          if [ -n "${KEYSTORE_BASE64:-}" ] && [ -n "${KEYSTORE_PASSWORD:-}" ] && [ -n "${KEY_ALIAS:-}" ] && [ -n "${KEY_PASSWORD:-}" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE"
+            export SIGN_KS_PASS="$KEYSTORE_PASSWORD"
+            export SIGN_KEY_PASS="$KEY_PASSWORD"
+            SIGN_ALIAS="$KEY_ALIAS"
+            echo "SIGNING_MODE=persistent-release-keystore" >> "$GITHUB_ENV"
+          else
+            export SIGN_KS_PASS="phonon-community-selfsigned"
+            export SIGN_KEY_PASS="phonon-community-selfsigned"
+            SIGN_ALIAS="phonon-community"
+            keytool -genkeypair \
+              -keystore "$KEYSTORE" \
+              -storetype PKCS12 \
+              -alias "$SIGN_ALIAS" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass "$SIGN_KS_PASS" \
+              -keypass "$SIGN_KEY_PASS" \
+              -dname "CN=Phonon TTS Community, OU=Android, O=Community, C=US"
+            echo "SIGNING_MODE=ephemeral-self-signed" >> "$GITHUB_ENV"
+          fi
+
+          UNSIGNED_APK="$RUNNER_TEMP/unsigned-artifacts/Phonon-TTS-Community-v1.1.0-unsigned.apk"
+          ALIGNED_APK="$SIGN_DIR/aligned.apk"
+          INSTALLABLE_APK="$OUT_DIR/Phonon-TTS-Community-v1.1.0-installable.apk"
+
+          "$BUILD_TOOLS/zipalign" -p -f -P 16 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks "$KEYSTORE" \
+            --ks-key-alias "$SIGN_ALIAS" \
+            --ks-pass env:SIGN_KS_PASS \
+            --key-pass env:SIGN_KEY_PASS \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out "$INSTALLABLE_APK" \
+            "$ALIGNED_APK"
+
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$INSTALLABLE_APK"
+          "$BUILD_TOOLS/zipalign" -c -P 16 4 "$INSTALLABLE_APK"
+
           (
-            cd "$RUNNER_TEMP/debug-artifacts"
-            sha256sum Phonon-TTS-Community-v1.1.0-debug-with-native.apk \
-              > Phonon-TTS-Community-v1.1.0-debug-with-native.apk.sha256
+            cd "$OUT_DIR"
+            sha256sum Phonon-TTS-Community-v1.1.0-installable.apk \
+              > Phonon-TTS-Community-v1.1.0-installable.apk.sha256
           )
 
       - name: Write build summary
         run: |
           {
-            echo "### Phonon TTS Community Native APK Build"
-            echo ""
-            echo "#### Compiled Native Libraries"
+            echo '### Phonon TTS Community Native APK Build'
+            echo ''
+            echo '#### Install on your Android phone'
+            echo 'Download the **`Phonon-TTS-Community-INSTALLABLE-APK`** artifact and install `Phonon-TTS-Community-v1.1.0-installable.apk`.'
+            echo '*(Note: Do NOT try to install the unsigned F-Droid APK directly—Android blocks unsigned APKs. If an older build signed with a different key is installed, uninstall it first.)*'
+            echo ''
+            echo "Signing mode: \`${SIGNING_MODE}\`"
+            echo ''
+            echo '#### Compiled Native Libraries'
             echo '```'
             du -sh android/jniLibs/*/libptts_ffi.so
             echo '```'
-            echo ""
-            echo "#### F-Droid / Unsigned Community Release APK"
+            echo ''
+            echo '#### Installable Signed Release APK (v1+v2+v3, 16 KiB aligned)'
+            echo '```'
+            cat "$RUNNER_TEMP/installable-artifacts/Phonon-TTS-Community-v1.1.0-installable.apk.sha256"
+            echo '```'
+            echo ''
+            echo '#### F-Droid / Unsigned Community Release APK (for F-Droid verification only)'
             echo '```'
             cat "$RUNNER_TEMP/unsigned-artifacts/Phonon-TTS-Community-v1.1.0-unsigned.apk.sha256"
             echo '```'
-            echo ""
-            echo "#### Sideloadable Debug Test APK (includes libptts_ffi.so)"
-            echo '```'
-            cat "$RUNNER_TEMP/debug-artifacts/Phonon-TTS-Community-v1.1.0-debug-with-native.apk.sha256"
-            echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload verified F-Droid / unsigned community APK
-        uses: actions/upload-artifact@v4
+      - name: Upload installable signed APK (install this on Android)
+        uses: actions/upload-artifact@v6
         with:
-          name: phonon-tts-community-unsigned-apk
+          name: Phonon-TTS-Community-INSTALLABLE-APK
+          path: |
+            ${{ runner.temp }}/installable-artifacts/Phonon-TTS-Community-v1.1.0-installable.apk
+            ${{ runner.temp }}/installable-artifacts/Phonon-TTS-Community-v1.1.0-installable.apk.sha256
+          if-no-files-found: error
+
+      - name: Upload F-Droid unsigned APK (do not sideload directly)
+        uses: actions/upload-artifact@v6
+        with:
+          name: Phonon-TTS-Community-FDROID-UNSIGNED-APK
           path: |
             ${{ runner.temp }}/unsigned-artifacts/Phonon-TTS-Community-v1.1.0-unsigned.apk
             ${{ runner.temp }}/unsigned-artifacts/Phonon-TTS-Community-v1.1.0-unsigned.apk.sha256
           if-no-files-found: error
 
-      - name: Upload installable debug test APK (with native engine)
-        uses: actions/upload-artifact@v4
-        with:
-          name: phonon-tts-community-debug-test-apk
-          path: |
-            ${{ runner.temp }}/debug-artifacts/Phonon-TTS-Community-v1.1.0-debug-with-native.apk
-            ${{ runner.temp }}/debug-artifacts/Phonon-TTS-Community-v1.1.0-debug-with-native.apk.sha256
-          if-no-files-found: error
-
   publish-tag-release:
-    name: Attach Verified Unsigned APK to GitHub Release
+    name: Attach Verified APKs to GitHub Release
     needs: build-native-apk
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Download verified unsigned APK artifact
-        uses: actions/download-artifact@v4
+      - name: Download installable APK artifact
+        uses: actions/download-artifact@v7
         with:
-          name: phonon-tts-community-unsigned-apk
+          name: Phonon-TTS-Community-INSTALLABLE-APK
+          path: release-assets
+
+      - name: Download F-Droid unsigned APK artifact
+        uses: actions/download-artifact@v7
+        with:
+          name: Phonon-TTS-Community-FDROID-UNSIGNED-APK
           path: release-assets
 
       - name: Create or update GitHub Release
@@ -170,5 +232,5 @@ jobs:
           else
             gh release create "$TAG" release-assets/* \
               --title "Phonon TTS Community $TAG" \
-              --notes "Verified unsigned F-Droid / community release APK with compiled arm64-v8a and x86_64 libptts_ffi.so native libraries and SHA-256 checksum."
+              --notes "Download **Phonon-TTS-Community-v1.1.0-installable.apk** to install directly on a 64-bit Android device (includes compiled arm64-v8a and x86_64 libptts_ffi.so). The separate unsigned APK is provided for F-Droid verification."
           fi
