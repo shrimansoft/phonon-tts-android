@@ -4,7 +4,7 @@ Phonon TTS Community 1.1.0 (version code 14) is an independent community fork of
 
 ## Licensing and review
 
-F-Droid distribution selects **MIT**, exercising one option of the dual license without relicensing the source. Both `LICENSE-MIT` and `LICENSE-APACHE` stay. Code remains **MIT OR Apache-2.0**, with upstream attribution and third-party notices retained. The English `phonon-31m-en` checkpoint and public voice embeddings use Apache-2.0. The six optional 40M checkpoints use **CC-BY-NC-4.0**, require Hugging Face approval and a user-provided read token. No weights or embeddings are bundled. All seven model choices, five UI languages and 102 downloadable public voices remain available, including German and multilingual speech.
+F-Droid distribution selects **MIT**, exercising one option of the dual license without relicensing the source. Both `LICENSE-MIT` and `LICENSE-APACHE` stay. Code remains **MIT OR Apache-2.0**, with upstream attribution and third-party notices retained. The English `phonon-31m-en` checkpoint and public voice embeddings use Apache-2.0. The 16 optional 40M checkpoints across 15 languages (including Hindi) use **CC-BY-NC-4.0**, require Hugging Face approval and a user-provided read token. No weights or embeddings are bundled. All 17 model choices, five UI languages and 102 downloadable public voices remain available.
 
 The recipe proposes `NonFreeAssets` with an English explanation. These functional speech models may require a different anti-feature classification or affect eligibility: **F-Droid maintainers decide**. Please review the optional download flow, consent, licensing and Hugging Face service use; an anti-feature declaration is not a waiver. The app can provide English speech with freely licensed assets. Accepted [Ramblr metadata](https://gitlab.com/fdroid/fdroiddata/-/blob/master/metadata/com.trevornk.ramblr.yml) declares NonFreeAssets for an optional, consented downloaded model; this supports review of the proposal but does not guarantee acceptance. No token, account or gated download is required to compile the app.
 
@@ -12,7 +12,9 @@ See the official [inclusion policy](https://f-droid.org/docs/Inclusion_Policy/),
 
 ## Source build
 
-Use JDK 17, SDK package `platforms;android-37.0`, build-tools 36.0.0, NDK **27.2.12479018**, Rust/Cargo **1.99.1** with both Android targets, and cargo-ndk **4.1.2**. Gradle **9.3.1** is checksum-pinned in the wrapper; AGP stays **9.1.1**, target SDK 36 and minimum API 24. The engine stays `ptts`/`ptts-ffi` **0.4.1**; do not update Cargo.lock to provision dependencies.
+An automated GitHub Actions workflow (`.github/workflows/build-apk.yml`) runs this exact pinned source build on `ubuntu-latest`, compiles both `arm64-v8a` and `x86_64` `libptts_ffi.so` libraries via `android/build.sh --offline`, verifies the unsigned release APK via `package-preview.sh` and `verify-apk.py`, and uploads both the unsigned F-Droid release APK (+ SHA-256) and a separate sideloadable debug test APK as workflow artifacts (and attaches the verified unsigned release APK to GitHub Releases on `v*` tags).
+
+For local builds, use JDK 17, SDK package `platforms;android-37.0`, build-tools 36.0.0, NDK **27.2.12479018**, Rust/Cargo **1.99.1** with both Android targets, and cargo-ndk **4.1.2**. Gradle **9.3.1** is checksum-pinned in the wrapper; AGP stays **9.1.1**, target SDK 36 and minimum API 24. The engine stays `ptts`/`ptts-ffi` **0.4.1**; do not update Cargo.lock to provision dependencies.
 
 Provision explicitly while online (official rustup installer/toolchain must already be available):
 

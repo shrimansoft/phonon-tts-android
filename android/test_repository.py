@@ -56,7 +56,7 @@ class RepositoryContract(unittest.TestCase):
             check(tomllib.loads(manifest.read_text()))
 
     def test_platform_sources_removed(self):
-        for path in ["ios", "qnn", "ptts-coreml", "ptts-wasm", "ptts-pyo3", "ptts-openai-server", "ptts-ws-server", "Package.swift", "ptts/src/bin", "ptts/examples", ".github/workflows", "CLAUDE.md", ".spi.yml"]:
+        for path in ["ios", "qnn", "ptts-coreml", "ptts-wasm", "ptts-pyo3", "ptts-openai-server", "ptts-ws-server", "Package.swift", "ptts/src/bin", "ptts/examples", "CLAUDE.md", ".spi.yml"]:
             with self.subTest(path=path):
                 self.assertFalse((ROOT / path).exists())
         self.assertNotIn("target_vendor", (ROOT / "ptts-ffi/src/lib.rs").read_text())

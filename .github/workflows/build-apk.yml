@@ -1,0 +1,174 @@
+name: Build F-Droid & Native APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-native-apk:
+    name: Build libptts_ffi.so & Verified Unsigned APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Provision pinned Android SDK, Build-Tools, and NDK
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "platforms;android-37.0" "build-tools;36.0.0" "ndk;27.2.12479018"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: Cache Cargo dependencies and cargo-ndk
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/cargo-ndk
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ runner.os }}-cargo-1.99.1-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'android/build.sh') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-1.99.1-
+
+      - name: Provision pinned Rust 1.99.1 and cargo-ndk 4.1.2
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal \
+            --target aarch64-linux-android,x86_64-linux-android
+          rustup default 1.99.1
+          if [ "$(cargo ndk --version 2>/dev/null || true)" != "cargo-ndk 4.1.2" ]; then
+            cargo install cargo-ndk@4.1.2 --locked --force
+          fi
+          cargo fetch --locked --target aarch64-linux-android --target x86_64-linux-android
+
+      - name: Run repository and ELF alignment tests
+        run: |
+          python3 -m unittest android.test_repository android.test_apk
+          if python3 -c "import yaml" 2>/dev/null; then
+            python3 -m unittest android.test_fdroid
+          fi
+
+      - name: Compile native Rust libraries (arm64-v8a & x86_64)
+        env:
+          CARGO_BUILD_JOBS: "2"
+        run: |
+          bash android/build.sh --offline
+
+      - name: Run Rust inference core tests
+        run: |
+          cargo test -p ptts --features hf
+
+      - name: Cache Gradle dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('android/tts-engine/gradle/wrapper/gradle-wrapper.properties', 'android/tts-engine/build.gradle.kts') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
+      - name: Package and verify F-Droid unsigned community APK
+        run: |
+          mkdir -p "$RUNNER_TEMP/phonon-scratch" "$RUNNER_TEMP/unsigned-artifacts"
+          TMPDIR="$RUNNER_TEMP/phonon-scratch" \
+          ARTIFACT_DIR="$RUNNER_TEMP/unsigned-artifacts" \
+            sh android/tts-engine/package-preview.sh
+
+      - name: Build separate installable debug test APK (with libptts_ffi.so)
+        run: |
+          mkdir -p "$RUNNER_TEMP/phonon-scratch" "$RUNNER_TEMP/debug-artifacts"
+          TMPDIR="$RUNNER_TEMP/phonon-scratch" \
+            ./android/tts-engine/gradlew -p android/tts-engine assembleDebug --console=plain
+          cp android/tts-engine/build/outputs/apk/debug/phonon-tts-engine-debug.apk \
+            "$RUNNER_TEMP/debug-artifacts/Phonon-TTS-Community-v1.1.0-debug-with-native.apk"
+          (
+            cd "$RUNNER_TEMP/debug-artifacts"
+            sha256sum Phonon-TTS-Community-v1.1.0-debug-with-native.apk \
+              > Phonon-TTS-Community-v1.1.0-debug-with-native.apk.sha256
+          )
+
+      - name: Write build summary
+        run: |
+          {
+            echo "### Phonon TTS Community Native APK Build"
+            echo ""
+            echo "#### Compiled Native Libraries"
+            echo '```'
+            du -sh android/jniLibs/*/libptts_ffi.so
+            echo '```'
+            echo ""
+            echo "#### F-Droid / Unsigned Community Release APK"
+            echo '```'
+            cat "$RUNNER_TEMP/unsigned-artifacts/Phonon-TTS-Community-v1.1.0-unsigned.apk.sha256"
+            echo '```'
+            echo ""
+            echo "#### Sideloadable Debug Test APK (includes libptts_ffi.so)"
+            echo '```'
+            cat "$RUNNER_TEMP/debug-artifacts/Phonon-TTS-Community-v1.1.0-debug-with-native.apk.sha256"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload verified F-Droid / unsigned community APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: phonon-tts-community-unsigned-apk
+          path: |
+            ${{ runner.temp }}/unsigned-artifacts/Phonon-TTS-Community-v1.1.0-unsigned.apk
+            ${{ runner.temp }}/unsigned-artifacts/Phonon-TTS-Community-v1.1.0-unsigned.apk.sha256
+          if-no-files-found: error
+
+      - name: Upload installable debug test APK (with native engine)
+        uses: actions/upload-artifact@v4
+        with:
+          name: phonon-tts-community-debug-test-apk
+          path: |
+            ${{ runner.temp }}/debug-artifacts/Phonon-TTS-Community-v1.1.0-debug-with-native.apk
+            ${{ runner.temp }}/debug-artifacts/Phonon-TTS-Community-v1.1.0-debug-with-native.apk.sha256
+          if-no-files-found: error
+
+  publish-tag-release:
+    name: Attach Verified Unsigned APK to GitHub Release
+    needs: build-native-apk
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified unsigned APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: phonon-tts-community-unsigned-apk
+          path: release-assets
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            gh release create "$TAG" release-assets/* \
+              --title "Phonon TTS Community $TAG" \
+              --notes "Verified unsigned F-Droid / community release APK with compiled arm64-v8a and x86_64 libptts_ffi.so native libraries and SHA-256 checksum."
+          fi
